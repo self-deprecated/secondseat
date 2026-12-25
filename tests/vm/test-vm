@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run the tests in the VM, one run at a time.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VM_DIR=${NIRI_VM_DIR:?see tests/vm/README.md}
+exec 9>"$VM_DIR/vm.lock"
+flock 9
+"$VM_DIR/gssh" desk 'export NIRI_TEST_QMP=1 XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 GSETTINGS_BACKEND=keyfile
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus NIRI_SOCKET=$(ls /run/user/1001/niri.*.sock | head -n 1)
+exec python3 - '"$*" < "$HERE/test_edge.py" |
+    python3 -B "$HERE/qmp_gestures.py" "$VM_DIR"

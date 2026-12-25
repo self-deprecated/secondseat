@@ -1,0 +1,2 @@
+<!doctype html><meta charset=utf-8><title>Team chat</title><h2>Team chat</h2><div id=log></div><textarea id=m rows=4 cols=60 aria-label="Message #general"></textarea><p>Notes <input id=n aria-label="Notes"></p><p id=ctx>Right-click me</p>
+<script>m.onkeydown=e=>{if(e.key=='Enter'&&!e.shiftKey){e.preventDefault();let d=document.createElement('pre');d.textContent='SENT<'+m.value+'>';log.append(d);m.value=''}}</script>

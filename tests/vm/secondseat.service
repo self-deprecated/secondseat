@@ -1,0 +1,16 @@
+[Unit]
+Description=secondseat computer-use broker
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=10s
+StartLimitBurst=10
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB /opt/secondseat/lib/serve.py
+Restart=always
+RestartSec=0
+# Apps launched for a task outlive a broker restart.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

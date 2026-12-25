@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+"""Stand-in speaker: notes when it starts and ends, and takes a while."""
+import time
+log = open("/tmp/lab/played", "a", buffering=1); log.write("start\n"); time.sleep(1.5); log.write("end\n")

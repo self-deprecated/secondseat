@@ -1,0 +1,16 @@
+output "winit" { scale 1.25; }
+layout {
+    default-column-width { proportion 0.5; }
+    gaps 18
+    struts { top 6; }
+    focus-ring { width 2; active-color "#8f7bff"; inactive-color "#ffffff18"; }
+    background-color "#191527"
+}
+window-rule { geometry-corner-radius 12; clip-to-geometry true; }
+prefer-no-csd
+hotkey-overlay { skip-at-startup; }
+gestures { hot-corners { off; }; }
+binds {
+    Alt+Space repeat=false { spawn "@CLI@" "ask"; }
+    Alt+Escape { spawn "@CLI@" "stop"; }
+}

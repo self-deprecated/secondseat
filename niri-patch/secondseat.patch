@@ -1,0 +1,1367 @@
+diff -ruN -x agent.rs a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -85,6 +85,118 @@
+     PickWindow,
+     /// Request picking a color from the screen.
+     PickColor,
++    /// Keep hidden windows covered by a grant responsive until expiry or EOF.
++    AgentCoverage {
++        /// Anonymous grant tag and its broker's private control channel.
++        owner: u64,
++        /// Registered control channel identifier.
++        controls: u64,
++        /// App ID restriction, or all apps.
++        app_ids: Option<Vec<String>>,
++        /// Grant deadline in Unix milliseconds.
++        expires_ms: u64,
++    },
++    /// Register a gated process session for initial placement.
++    AgentLaunch {
++        /// New session leader.
++        pid: i32,
++        /// Name or current.
++        workspace: String,
++        /// Explicitly activate the first mapped window.
++        foreground: bool,
++        /// Earlier of the grant expiry and window wait deadline in Unix milliseconds.
++        activation_deadline_ms: u64,
++        /// Allowed app IDs at map time.
++        app_ids: Option<Vec<String>>,
++        /// App IDs of its first window if an instance that is already running opens it.
++        #[serde(default)]
++        hints: Vec<String>,
++    },
++    /// Query the first mapped window of a registered session.
++    AgentLaunchResult(i32),
++    /// secondseat: deliver input to one window through the independent agent seat.
++    AgentInput {
++        /// If present, require this visual gesture to still be live.
++        gesture: Option<u64>,
++        /// Target window, or `None` for the focused window / the window under the first motion.
++        id: Option<u64>,
++        /// If set, reject unless the target's app ID is one of these.
++        app_ids: Option<Vec<String>>,
++        /// Anonymous grant tag scoped to this connection.
++        owner: Option<u64>,
++        /// Grant expiry in Unix milliseconds.
++        expires_ms: Option<u64>,
++        /// Reject if the user physically typed into the target within this many milliseconds.
++        human_idle_ms: u64,
++        /// Events to deliver, in order.
++        events: Vec<AgentEvent>,
++    },
++    /// secondseat: annotate a window or clear annotations.
++    AgentOverlay(AgentOverlay),
++    /// secondseat: render a window, or the active output, as raw RGBA into an existing file.
++    AgentCapture {
++        /// Window to capture.
++        id: Option<u64>,
++        /// Connector name when capturing a specific monitor.
++        output: Option<String>,
++        /// Wait for a new client commit, even for a visible window.
++        #[serde(default)]
++        next_frame: bool,
++        /// Pace clean as well as annotated recordings on the target output clock.
++        #[serde(default)]
++        paced: bool,
++        /// Restrict recording to these app IDs at the instant of rendering.
++        app_ids: Option<Vec<String>>,
++        /// Existing file to write to.
++        path: String,
++        /// Rewrite the whole file, instead of what changed since the last capture into it.
++        #[serde(default)]
++        reset: bool,
++        /// Include the display-only agent annotations.
++        #[serde(default)]
++        include_overlay: bool,
++        /// If possible, disconnect this stream as soon as the captured window changes.
++        #[serde(default)]
++        watch: bool,
++    },
++    /// secondseat: request and wait for a client redraw without rendering or copying.
++    AgentFrame {
++        /// Check the input gate before preparing work on behalf of this grant.
++        owner: Option<u64>,
++        /// Toplevel to drive, including on hidden workspaces. Omit for any commit.
++        id: Option<u64>,
++        /// Listen without sending callbacks or extending the active window.
++        #[serde(default)]
++        passive: bool,
++        /// Maximum wait in milliseconds. Use zero to just start callbacks.
++        wait_ms: Option<u64>,
++        /// Only wait if the previous input or a hidden workspace needs a frame.
++        #[serde(default)]
++        if_needed: bool,
++    },
++    /// secondseat: validate a toplevel and check for intervening input or commits.
++    AgentRevision {
++        /// Toplevel to check.
++        id: u64,
++        /// Shut down this IPC stream on any change to the revision.
++        #[serde(default)]
++        watch: bool,
++        /// Require an active surface without outstanding input.
++        #[serde(default)]
++        pixels: bool,
++    },
++    /// secondseat: disconnect this IPC connection synchronously when the session starts locking.
++    AgentWatchUnlock,
++    /// secondseat: subscribe to primary-seat activity (window ID and device only).
++    AgentWatchHuman,
++    /// Arm cancellation for a visual operation on one or two windows.
++    AgentGesture(Vec<u64>),
++    /// Subscribe to physical stop requests for this broker.
++    AgentWatchControls(u64),
++    /// Read active grant targets and their presentation state.
++    AgentPresence(u64),
++    /// secondseat: query physical keyboard activity.
++    AgentStatus,
+     /// Perform an action.
+     Action(Action),
+     /// Change output configuration temporarily.
+@@ -165,6 +277,188 @@
+     OverviewState(Overview),
+     /// Information about screencasts.
+     Casts(Vec<Cast>),
++    /// secondseat: serial of the latest input or surface commit.
++    AgentRevision(u64),
++    /// secondseat: this connection is now watching the returned revision.
++    AgentRevisionWatched(u64),
++    /// First mapped window or still waiting.
++    AgentLaunched(Option<u64>),
++    /// At least one capability required client-local seat0 delivery.
++    AgentFallback,
++    /// secondseat: number of annotations changed.
++    AgentOverlaid(u32),
++    /// Live visual operation, scoped to the guard socket.
++    AgentGesture(u64),
++    /// Anonymous grant tag, window and state.
++    AgentPresence(Vec<(u64, u64, String)>),
++    /// secondseat: a capture was written.
++    AgentCaptured(AgentCaptured),
++    /// secondseat: physical keyboard activity.
++    AgentStatus(AgentStatus),
++}
++
++/// secondseat: one atomic annotation update, scoped to this connection.
++#[derive(Serialize, Deserialize, Debug, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub struct AgentOverlay {
++    /// Window to annotate. Omit to clear across windows.
++    pub id: Option<u64>,
++    /// If present, require this visual gesture to still be live.
++    pub gesture: Option<u64>,
++    /// Opaque tag local to the broker, never a grant credential.
++    pub owner: Option<u64>,
++    /// Optional application constraints.
++    pub app_ids: Option<Vec<String>>,
++    /// Lifetime including any animation.
++    #[serde(default)]
++    pub ttl_ms: u64,
++    /// Optional per-kind name within a window.
++    pub tag: Option<String>,
++    /// Absent to clear matching annotations.
++    pub mark: Option<AgentMark>,
++}
++
++/// secondseat: positions and rectangles in window-logical units.
++#[derive(Serialize, Deserialize, Debug, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++#[allow(missing_docs)]
++pub enum AgentMark {
++    Presence {},
++    Marks {
++        items: Vec<([f64; 4], bool)>,
++    },
++    Confirm {
++        bounds: [f64; 4],
++        prompt: String,
++        color: Option<[u8; 3]>,
++    },
++    Cursor {
++        at: [f64; 2],
++        animate_ms: u64,
++        ripple: bool,
++        trail: bool,
++        from: Option<[f64; 2]>,
++        scroll: Option<[f64; 2]>,
++        label: Option<String>,
++    },
++    Spotlight {
++        bounds: [f64; 4],
++        color: Option<[u8; 3]>,
++        note: Option<String>,
++    },
++    Highlight {
++        bounds: [f64; 4],
++        color: Option<[u8; 3]>,
++        label: Option<String>,
++    },
++    Callout {
++        at: [f64; 2],
++        text: String,
++    },
++    Status {
++        text: String,
++        state: Option<String>,
++        color: Option<[u8; 3]>,
++        #[serde(default)]
++        pause_on_takeover: bool,
++        #[serde(default)]
++        resume: bool,
++    },
++    Explain {
++        items: Vec<([f64; 4], String)>,
++    },
++    PointOut {
++        revision: Option<u64>,
++        #[serde(default)]
++        spotlight: bool,
++        bounds: [f64; 4],
++        #[serde(default)]
++        neighbors: Vec<[f64; 4]>,
++        text: String,
++        animate_ms: u64,
++    },
++}
++
++/// secondseat: one agent seat input event.
++#[derive(Serialize, Deserialize, Debug, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub enum AgentEvent {
++    /// Reject a batch if a surface commit or input invalidated the observed target.
++    RequireRevision(u64),
++    /// Validate the other endpoint of a cross-window drag in this dispatch.
++    DragPeer(u64),
++    /// Focus the agent keyboard and publish the guarded offer before a bridged paste.
++    PreparePaste,
++    /// Explicit foreground focus, on both the primary and agent seats.
++    Focus,
++    /// Move the pointer to window-relative (or, without a window, global) logical coordinates.
++    Motion {
++        /// X coordinate.
++        x: f64,
++        /// Y coordinate.
++        y: f64,
++    },
++    /// Press or release a pointer button.
++    Button {
++        /// Linux evdev button code.
++        button: u32,
++        /// Whether the button is pressed.
++        pressed: bool,
++    },
++    /// Scroll by wheel notches.
++    Axis {
++        /// Horizontal notches.
++        dx: f64,
++        /// Vertical notches.
++        dy: f64,
++    },
++    /// Map up to 44 scalar values onto spare agent keyboard keys.
++    Symbols(String),
++    /// Press or release a key.
++    Key {
++        /// Linux evdev key code.
++        code: u32,
++        /// Whether the key is pressed.
++        pressed: bool,
++    },
++    /// Release held buttons and drop the agent seat's focus. Needs no window when sent alone.
++    Leave,
++}
++
++/// secondseat: size of a completed capture.
++#[derive(Serialize, Deserialize, Debug, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub struct AgentCaptured {
++    /// Width in physical pixels.
++    pub width: u32,
++    /// Width in logical units at the time of capture.
++    pub logical_width: u32,
++    /// Height in physical pixels.
++    pub height: u32,
++    /// First row that differs from the previous capture into the same file.
++    pub damage_y: u32,
++    /// Number of rows from there that may differ.
++    pub damage_height: u32,
++    /// This connection now guards the captured pixels.
++    #[serde(default)]
++    pub guarded: bool,
++    /// Input/commit serial at capture, for atomic pixel-grounded annotations.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub revision: Option<u64>,
++}
++
++/// secondseat: physical keyboard activity.
++#[derive(Serialize, Deserialize, Debug, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub struct AgentStatus {
++    /// Name of the agent's Wayland seat.
++    pub seat: String,
++    /// Version of the window-local annotation protocol.
++    pub overlay_version: u32,
++    /// Milliseconds since the last physical key event.
++    pub physical_idle_ms: Option<f64>,
++    /// Window that was focused at the last physical key event.
++    pub physical_window: Option<u64>,
+ }
+ 
+ /// Overview information.
+diff -ruN -x agent.rs a/src/backend/tty.rs b/src/backend/tty.rs
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -445,7 +445,22 @@
+         event_loop
+             .insert_source(input_backend, |mut event, _, state| {
+                 state.process_libinput_event(&mut event);
++                use smithay::backend::input::{ButtonState, InputEvent::*, PointerButtonEvent};
++                let motion = matches!(event, PointerMotion { .. } | PointerMotionAbsolute { .. });
++                let button = match &event {
++                    PointerButton { event } if event.state() == ButtonState::Pressed => Some(event.button_code()),
++                    _ => None,
++                };
++                let axis = matches!(event, PointerAxis { .. });
+                 state.process_input_event(event);
++                // Only a new physical press can take over. Its release may
++                // arrive after a decision or a fresh running status.
++                if motion || axis || (button.is_some() && button != state.niri.agent.consent_button) {
++                    if !state.agent_prompt_pointer(false) || !motion {
++                        state.agent_human_activity(true, motion);
++                    }
++                }
++                state.niri.agent.consent_button = None;
+             })
+             .unwrap();
+ 
+diff -ruN -x agent.rs a/src/handlers/compositor.rs b/src/handlers/compositor.rs
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -76,6 +76,8 @@
+             return;
+         }
+ 
++        self.niri.agent.on_commit(&root_surface, &self.niri.event_loop);
++
+         if surface == &root_surface {
+             // This is a root surface commit. It might have mapped a previously-unmapped toplevel.
+             if let Entry::Occupied(entry) = self.niri.unmapped_windows.entry(surface.clone()) {
+@@ -198,7 +200,12 @@
+                     let mapped = Mapped::new(window, rules, hook);
+                     let window = mapped.window.clone();
+ 
+-                    let target = if let Some(p) = &parent {
++                    // Decide placement and activation before insertion into the layout.
++                    let placement = self.agent_place(&mapped);
++                    let activate = placement.map_or(activate, |(_, focus)| focus);
++                    let target = if let Some((id, _)) = placement {
++                        AddWindowTarget::Workspace(id)
++                    } else if let Some(p) = &parent {
+                         // Open dialogs next to their parent window.
+                         AddWindowTarget::NextTo(p)
+                     } else if let Some(id) = workspace_id {
+@@ -476,6 +483,7 @@
+     }
+ 
+     fn destroyed(&mut self, surface: &WlSurface) {
++        self.niri.agent.invalidate_client(surface);
+         // Clients may destroy their subsurfaces before the main surface. Ensure we have a snapshot
+         // when that happens, so that the closing animation includes all these subsurfaces.
+         //
+diff -ruN -x agent.rs a/src/handlers/mod.rs b/src/handlers/mod.rs
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -61,11 +61,11 @@
+     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+ };
+ use smithay::{
+-    delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf,
++    delegate_cursor_shape, delegate_data_control, delegate_dmabuf,
+     delegate_drm_lease, delegate_ext_data_control, delegate_fractional_scale,
+     delegate_idle_inhibit, delegate_idle_notify, delegate_input_method_manager,
+     delegate_keyboard_shortcuts_inhibit, delegate_output, delegate_pointer_constraints,
+-    delegate_pointer_gestures, delegate_presentation, delegate_primary_selection,
++    delegate_pointer_gestures, delegate_presentation,
+     delegate_relative_pointer, delegate_seat, delegate_security_context, delegate_session_lock,
+     delegate_single_pixel_buffer, delegate_tablet_manager, delegate_text_input_manager,
+     delegate_viewporter, delegate_xdg_activation,
+@@ -106,7 +106,11 @@
+         &mut self.niri.seat_state
+     }
+ 
+-    fn cursor_image(&mut self, _seat: &Seat<Self>, mut image: CursorImageStatus) {
++    fn cursor_image(&mut self, seat: &Seat<Self>, mut image: CursorImageStatus) {
++        // secondseat: the agent seat never alters the user's cursor.
++        if seat != &self.niri.seat {
++            return;
++        }
+         // FIXME: this hack should be removable once the screenshot UI is tracked with a
+         // PointerFocus properly.
+         if self.niri.screenshot_ui.is_open() {
+@@ -118,13 +122,25 @@
+     }
+ 
+     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
++        if seat != &self.niri.seat {
++            let client = focused.and_then(|s| s.client())
++                .filter(|c| self.niri.agent.is_selection_fenced(c));
++            self.agent_selection_focus(client);
++            return;
++        }
++        self.niri.agent.before_pointer_focus(focused);
++        self.niri.agent.invalidate_layout();
+         let dh = &self.niri.display_handle;
+-        let client = focused.and_then(|s| dh.get_client(s.id()).ok());
++        let client = focused.and_then(|s| dh.get_client(s.id()).ok())
++            .filter(|client| !self.niri.agent.is_selection_fenced(client));
+         set_data_device_focus(dh, seat, client.clone());
+         set_primary_focus(dh, seat, client);
+     }
+ 
+-    fn led_state_changed(&mut self, _seat: &Seat<Self>, led_state: keyboard::LedState) {
++    fn led_state_changed(&mut self, seat: &Seat<Self>, led_state: keyboard::LedState) {
++        if seat != &self.niri.seat {
++            return;
++        }
+         let keyboards = self
+             .niri
+             .devices
+@@ -293,6 +309,10 @@
+     ) {
+         let _span = tracy_client::span!("send_selection");
+ 
++        if _seat == self.niri.agent.seat {
++            self.agent_send_selection(user_data, &_mime_type, fd);
++            return;
++        }
+         let buf = user_data.clone();
+         thread::spawn(move || {
+             // Clear O_NONBLOCK, otherwise File::write_all() will stop halfway.
+@@ -321,10 +341,15 @@
+         serial: Serial,
+         type_: dnd::GrabType,
+     ) {
+-        self.niri.dnd_icon = icon.map(|surface| DndIcon {
+-            surface,
+-            offset: Point::new(0, 0),
+-        });
++        // The layout and the desktop icon belong to the physical seat.
++        if seat == self.niri.agent.seat {
++            self.niri.agent.dnd = true;
++        } else {
++            self.niri.dnd_icon = icon.map(|surface| DndIcon {
++                surface,
++                offset: Point::new(0, 0),
++            });
++        }
+ 
+         match type_ {
+             dnd::GrabType::Pointer => {
+@@ -355,6 +380,11 @@
+         _seat: Seat<Self>,
+         location: Point<f64, Logical>,
+     ) {
++        if _seat == self.niri.agent.seat {
++            self.niri.agent.dnd = false;
++            self.niri.agent.drop_accepted = validated && target.is_some();
++            return;
++        }
+         let target: Option<&WlSurface> = target.map(DndTarget::into_inner);
+         trace!("dnd dropped, target: {target:?}, validated: {validated}");
+ 
+@@ -388,14 +418,14 @@
+     }
+ }
+ 
+-delegate_data_device!(State);
++// secondseat: the data device is delegated in agent.rs.
+ 
+ impl PrimarySelectionHandler for State {
+     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+         &mut self.niri.primary_selection_state
+     }
+ }
+-delegate_primary_selection!(State);
++// secondseat: the primary selection is delegated in agent.rs.
+ 
+ impl WlrDataControlHandler for State {
+     fn data_control_state(&mut self) -> &mut WlrDataControlState {
+@@ -449,6 +479,7 @@
+     }
+ 
+     fn lock(&mut self, confirmation: SessionLocker) {
++        self.agent_locking();
+         self.niri.lock(confirmation);
+     }
+ 
+@@ -763,10 +794,20 @@
+             data.user_data.insert_if_missing(|| UrgentOnlyMarker);
+             return true;
+         };
++        // A single-seat client may return the synthetic serial on
++        // seat0. It is not proof of a physical activation gesture.
++        if seat.client().is_some_and(|c| self.niri.agent.is_selection_fenced(&c)) {
++            return false;
++        }
+         let Some(seat) = Seat::<State>::from_resource(&seat) else {
+             return false;
+         };
+ 
++        // secondseat: agent input must not be able to activate (focus) windows.
++        if seat != self.niri.seat {
++            return false;
++        }
++
+         // Widely-used clients such as Discord and Telegram make new tokens (with invalid serials)
+         // upon clicking on their tray icon or on their notification. This debug flag makes that
+         // work.
+@@ -800,7 +841,9 @@
+         token_data: XdgActivationTokenData,
+         surface: WlSurface,
+     ) {
+-        if token_data.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT {
++        if token_data.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT
++            && !self.niri.agent.is_arriving(&surface)
++        {
+             if let Some((mapped, _)) = self.niri.layout.find_window_and_output_mut(&surface) {
+                 let window = mapped.window.clone();
+                 if token_data.user_data.get::<UrgentOnlyMarker>().is_some() {
+diff -ruN -x agent.rs a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+--- a/src/handlers/xdg_shell.rs
++++ b/src/handlers/xdg_shell.rs
+@@ -266,13 +266,24 @@
+         surface.send_repositioned(token);
+     }
+ 
+-    fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
++    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+         let popup = PopupKind::Xdg(surface);
+         let Ok(root) = find_popup_root_surface(&popup) else {
+             trace!("ignoring popup grab because no root surface");
+             return;
+         };
+ 
++        // secondseat: never put an agent grab on the primary seat.
++        // GTK may request a grab on its default seat with serial 0 even
++        // when the click came from another seat.
++        if smithay::input::Seat::<State>::from_resource(&seat)
++            .is_some_and(|s| s == self.niri.agent.seat)
++            || root.client().is_some_and(|c| self.niri.agent.is_selection_fenced(&c))
++        {
++            self.agent_grab_popup(root, popup, serial);
++            return;
++        }
++
+         // We need to hand out the grab in a way consistent with what update_keyboard_focus()
+         // thinks the current focus is, otherwise it will desync and cause weird issues with
+         // keyboard focus being at the wrong place.
+@@ -818,6 +829,7 @@
+     }
+ 
+     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
++        self.niri.agent.invalidate_client(surface.wl_surface());
+         if self
+             .niri
+             .unmapped_windows
+@@ -890,6 +902,7 @@
+     }
+ 
+     fn popup_destroyed(&mut self, surface: PopupSurface) {
++        self.agent_popup_destroyed(surface.wl_surface());
+         if let Some(output) = self.output_for_popup(&PopupKind::Xdg(surface)) {
+             self.niri.queue_redraw(&output.clone());
+         }
+@@ -1035,11 +1048,20 @@
+         };
+ 
+         let config = self.niri.config.borrow();
+-        let rules = ResolvedWindowRules::compute(
++        let mut rules = ResolvedWindowRules::compute(
+             &config.window_rules,
+             WindowRef::Unmapped(unmapped),
+             self.niri.is_at_startup,
+         );
++        if let Some(name) = self.niri.agent.launch_workspace(toplevel.wl_surface()) {
++            rules.open_on_output = None;
++            if name != "current" {
++                self.niri.layout.ensure_agent_workspace(&name);
++                rules.open_on_workspace = Some(name);
++            } else {
++                rules.open_on_workspace = None;
++            }
++        }
+ 
+         let Unmapped { window, state, .. } = unmapped;
+ 
+@@ -1385,6 +1407,7 @@
+             .find_window_and_output_mut(toplevel.wl_surface())
+         {
+             if mapped.recompute_window_rules(window_rules, self.niri.is_at_startup) {
++                self.niri.agent.invalidate_client(toplevel.wl_surface());
+                 drop(config);
+                 let output = output.cloned();
+                 let window = mapped.window.clone();
+diff -ruN -x agent.rs a/src/input/mod.rs b/src/input/mod.rs
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -197,7 +197,13 @@
+     pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
+         let _span = tracy_client::span!("process_libinput_event");
+ 
++        if matches!(event, InputEvent::Keyboard { .. }) {
++            self.agent_note_physical_key();
++        } else {
++            self.niri.agent.invalidate_layout();
++        }
+         match event {
++            InputEvent::PointerButton { .. } => self.agent_restore_selection(),
+             InputEvent::DeviceAdded { device } => {
+                 self.niri.devices.insert(device.clone());
+ 
+@@ -441,7 +447,12 @@
+         #[cfg(not(feature = "dbus"))]
+         let _ = consumed_by_a11y;
+ 
+-        let Some(Some(bind)) = self.niri.seat.get_keyboard().unwrap().input(
++        // A virtual keyboard or the private automation seat can never consent.
++        // Query seat focus before Smithay takes the keyboard lock.
++        let consent = pressed
++            && std::any::TypeId::of::<I>() == std::any::TypeId::of::<LibinputInputBackend>()
++            && self.agent_prompt_focused();
++        let binding = self.niri.seat.get_keyboard().unwrap().input(
+             self,
+             event.key_code(),
+             event.state(),
+@@ -529,6 +540,25 @@
+                     return FilterResult::Intercept(None);
+                 }
+ 
++                if consent && modifiers.is_empty() {
++                    let answer = match modified {
++                        Keysym::Return | Keysym::KP_Enter | Keysym::y | Keysym::Y => Some(true),
++                        Keysym::Escape | Keysym::n | Keysym::N => Some(false),
++                        // Libinput supplies XKB keycodes (evdev + 8). Respect
++                        // mapped Y/N first, then the physical US positions
++                        // even when the active group has no Latin symbols.
++                        _ => match key_code.raw() {
++                            36 | 104 | 29 => Some(true), // Enter, KP Enter, Y
++                            9 | 57 => Some(false),       // Esc, N
++                            _ => None,
++                        },
++                    };
++                    if answer.is_some_and(|allow| this.agent_decide(allow, false)) {
++                        this.niri.suppressed_keys.insert(key_code);
++                        return FilterResult::Intercept(None);
++                    }
++                }
++
+                 if let Some(Keysym::space) = raw {
+                     this.niri.screenshot_ui.set_space_down(pressed);
+                 }
+@@ -570,7 +600,13 @@
+ 
+                 res
+             },
+-        ) else {
++        );
++        // Smithay returns None for forwarded keys. Don't attribute a
++        // compositor shortcut or virtual keyboard to the focused client.
++        if pressed && binding.is_none() && std::any::TypeId::of::<I>() == std::any::TypeId::of::<LibinputInputBackend>() {
++            self.agent_human_activity(false, false);
++        }
++        let Some(Some(bind)) = binding else {
+             return;
+         };
+ 
+@@ -2605,6 +2641,7 @@
+         self.niri.handle_focus_follows_mouse(&under);
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.agent.before_pointer_focus(under.surface.as_ref().map(|(s, _)| s));
+ 
+         pointer.motion(
+             self,
+@@ -2708,6 +2745,7 @@
+         self.niri.handle_focus_follows_mouse(&under);
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.agent.before_pointer_focus(under.surface.as_ref().map(|(s, _)| s));
+ 
+         pointer.motion(
+             self,
+@@ -2758,7 +2796,7 @@
+         self.niri.queue_redraw_all();
+     }
+ 
+-    fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
++    fn on_pointer_button<I: InputBackend + 'static>(&mut self, event: I::PointerButtonEvent) {
+         let pointer = self.niri.seat.get_pointer().unwrap();
+ 
+         let serial = SERIAL_COUNTER.next_serial();
+@@ -2777,6 +2815,16 @@
+         }
+ 
+         if ButtonState::Pressed == button_state {
++            if button == Some(MouseButton::Left)
++                && std::any::TypeId::of::<I>() == std::any::TypeId::of::<LibinputInputBackend>()
++                && self.agent_prompt_pointer(true)
++            {
++                // Consume the release too, even after the HUD disappears.
++                self.niri.agent.consent_button = Some(button_code);
++                self.niri.suppressed_buttons.insert(button_code);
++                return;
++            }
++
+             let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
+             let modifiers = modifiers_from_state(mods);
+ 
+diff -ruN -x agent.rs a/src/ipc/server.rs b/src/ipc/server.rs
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -1,4 +1,4 @@
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+ use std::collections::HashSet;
+ use std::ffi::OsStr;
+ use std::os::unix::net::{UnixListener, UnixStream};
+@@ -12,7 +12,7 @@
+ use calloop::futures::Scheduler;
+ use calloop::io::Async;
+ use directories::BaseDirs;
+-use futures_util::io::{AsyncReadExt, BufReader};
++use futures_util::io::BufReader;
+ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, FutureExt as _};
+ use niri_config::OutputName;
+ use niri_ipc::state::{EventStreamState, EventStreamStatePart as _};
+@@ -51,6 +51,10 @@
+ }
+ 
+ struct ClientCtx {
++    // Agent IPC can answer directly from the compositor callback.
++    agent: Option<Rc<UnixStream>>,
++    /// The current request already got its reply. See `agent_answer`.
++    answered: Rc<Cell<bool>>,
+     event_loop: LoopHandle<'static, State>,
+     scheduler: Scheduler<()>,
+     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
+@@ -167,6 +171,8 @@
+     let ipc_server = state.niri.ipc_server.as_ref().unwrap();
+ 
+     let ctx = ClientCtx {
++        agent: None,
++        answered: Rc::default(),
+         event_loop: state.niri.event_loop.clone(),
+         scheduler: state.niri.scheduler.clone(),
+         ipc_outputs: state.backend.ipc_outputs(),
+@@ -184,9 +190,48 @@
+     }
+ }
+ 
+-async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> anyhow::Result<()> {
+-    let (read, mut write) = stream.split();
+-    let mut read = BufReader::new(read);
++impl Drop for ClientCtx {
++    fn drop(&mut self) {
++        if let Some(stream) = &self.agent {
++            let client = Rc::downgrade(stream);
++            self.event_loop.insert_idle(move |state| state.agent_disconnect(&client));
++        }
++    }
++}
++
++impl ClientCtx {
++    async fn dispatch_agent(&self, run: impl FnOnce(&mut State) -> Reply + 'static) -> Reply {
++        let (tx, rx) = async_channel::bounded(1);
++        let answer = self.agent_answer();
++        self.event_loop.insert_idle(move |state| {
++            let _ = tx.try_send(answer(run(state)));
++        });
++        rx.recv().await.map_err(|_| String::from("internal"))?
++    }
++
++    /// Answers an agent request from within an event loop callback. Otherwise the reply waits for the
++    /// refresh and redraw that follow, and for another iteration of the loop. Errors, and a reply that
++    /// can't be sent at once, take the ordinary way.
++    fn agent_answer(&self) -> impl FnOnce(Reply) -> Reply {
++        let stream = self.agent.clone().unwrap();
++        let answered = self.answered.clone();
++        move |reply| {
++            if reply.is_ok() {
++                let mut buf = serde_json::to_vec(&reply).unwrap();
++                buf.push(b'\n');
++                match io::Write::write(&mut &*stream, &buf) {
++                    Ok(n) if n == buf.len() => answered.set(true),
++                    Ok(_) => stream.shutdown(std::net::Shutdown::Both).unwrap_or(()),
++                    Err(_) => (),
++                }
++            }
++            reply
++        }
++    }
++}
++
++async fn handle_client(mut ctx: ClientCtx, stream: Async<'static, UnixStream>) -> anyhow::Result<()> {
++    let mut read = BufReader::new(stream);
+ 
+     loop {
+         // Don't keep buf around to avoid clients wasting RAM by filling it with bogus data.
+@@ -208,11 +253,36 @@
+         let requested_error = matches!(request, Ok(Request::ReturnError));
+         let requested_event_stream = matches!(request, Ok(Request::EventStream));
+ 
++        if ctx.agent.is_none()
++            && matches!(
++                request,
++                Ok(Request::AgentCoverage { .. }
++                    | Request::AgentGesture(_)
++                    | Request::AgentWatchControls(_)
++                    | Request::AgentPresence(_)
++                    | Request::AgentLaunch { .. }
++                    | Request::AgentLaunchResult(_)
++                    | Request::AgentWatchHuman
++                    | Request::AgentWatchUnlock
++                    | Request::AgentOverlay(_)
++                    | Request::AgentInput { .. }
++                    | Request::AgentCapture { .. }
++                    | Request::AgentRevision { .. }
++                    | Request::AgentStatus
++                    | Request::AgentFrame { .. })
++            )
++        {
++            ctx.agent = Some(Rc::new(read.get_mut().get_mut().try_clone()?));
++        }
+         let reply = match request {
+             Ok(request) => process(&ctx, request).await,
+             Err(err) => Err(err),
+         };
+ 
++        if ctx.answered.take() {
++            continue;
++        }
++
+         if let Err(err) = &reply {
+             if !requested_error {
+                 warn!("error processing IPC request: {err:?}");
+@@ -222,7 +292,7 @@
+         buf.clear();
+         serde_json::to_writer(&mut buf, &reply).context("error formatting reply")?;
+         buf.push(b'\n');
+-        write.write_all(&buf).await.context("error writing reply")?;
++        read.get_mut().write_all(&buf).await.context("error writing reply")?;
+ 
+         if requested_event_stream {
+             let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
+@@ -232,7 +302,7 @@
+             let client = EventStreamClient {
+                 events: events_rx,
+                 disconnect: disconnect_rx,
+-                write: Box::new(write) as _,
++                write: Box::new(read.into_inner()) as _,
+             };
+             let future = async move {
+                 if let Err(err) = handle_event_stream_client(client).await {
+@@ -369,6 +439,121 @@
+             });
+             Response::PickedWindow(window)
+         }
++        Request::AgentRevision { id, watch, pixels } => {
++            let guard = watch.then(|| Rc::downgrade(ctx.agent.as_ref().unwrap()));
++            ctx.dispatch_agent(move |state| {
++                let serial = state.agent_revision(id, guard, pixels)?;
++                Ok(if watch { Response::AgentRevisionWatched(serial) } else { Response::AgentRevision(serial) })
++            }).await?
++        }
++        Request::AgentGesture(ids) => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| state.agent_gesture(client, ids).map(Response::AgentGesture)).await?
++        }
++        Request::AgentWatchControls(key) => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| {
++                state.niri.agent.watch_controls(key, client);
++                Ok(Response::Handled)
++            }).await?
++        }
++        Request::AgentPresence(key) => {
++            ctx.dispatch_agent(move |state| state.agent_presence(key).map(Response::AgentPresence)).await?
++        }
++        Request::AgentCoverage { app_ids, expires_ms, owner, controls } => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| {
++                state.niri.agent.cover(client, app_ids, expires_ms, owner, controls)?;
++                Ok(Response::Handled)
++            }).await?
++        }
++        Request::AgentLaunch { pid, workspace, foreground, activation_deadline_ms, app_ids, hints } => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| {
++                state.agent_register_launch(
++                    pid, workspace, foreground, activation_deadline_ms, app_ids, hints, client,
++                )?;
++                Ok(Response::Handled)
++            }).await?
++        }
++        Request::AgentLaunchResult(pid) => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| {
++                let id = state.niri.agent.launch_result(pid, &client)?;
++                Ok(Response::AgentLaunched(id))
++            }).await?
++        }
++        Request::AgentWatchHuman => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| state.agent_watch_human(client).map(|()| Response::Handled)).await?
++        }
++        Request::AgentWatchUnlock => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| state.agent_watch_unlock(client).map(|()| Response::Handled)).await?
++        }
++        Request::AgentInput { id, app_ids, owner, expires_ms, human_idle_ms, events, gesture } => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            let (tx, rx) = async_channel::bounded(1);
++            let answer = ctx.agent_answer();
++            ctx.event_loop.insert_idle(move |state| {
++                let result = state.agent_input(client, id, app_ids, owner, expires_ms, human_idle_ms, gesture, &events);
++                let sent = result.is_ok();
++                let finish = move || {
++                    let reply = result.map(|fallback| {
++                        if fallback { Response::AgentFallback } else { Response::Handled }
++                    });
++                    let _ = tx.try_send(answer(reply));
++                };
++                if sent {
++                    state.agent_after_input(&events, finish);
++                } else {
++                    finish();
++                }
++            });
++            rx.recv().await.map_err(|_| String::from("internal"))??
++        }
++        Request::AgentOverlay(params) => {
++            let client = Rc::downgrade(ctx.agent.as_ref().unwrap());
++            ctx.dispatch_agent(move |state| state.agent_overlay(client, params).map(Response::AgentOverlaid)).await?
++        }
++        Request::AgentCapture { id, output, path, next_frame, reset, include_overlay, watch, paced, app_ids } => {
++            let guard = watch.then(|| Rc::downgrade(ctx.agent.as_ref().unwrap()));
++            let (tx, rx) = async_channel::bounded(1);
++            let answer = ctx.agent_answer();
++            ctx.event_loop.insert_idle(move |state| {
++                let pulse = ((include_overlay || paced) && next_frame).then(|| state.agent_pulse(id, output.as_deref(), &path));
++                state.agent_when_current(id, next_frame, pulse, move |state| {
++                    let res = state.agent_capture(id, output.as_deref(), &path, reset, include_overlay, next_frame, app_ids.as_deref());
++                    let reply = res.map(|mut frame| {
++                        if let (Some(id), Some(guard)) = (id, guard) {
++                            if !include_overlay {
++                                frame.revision = state.agent_revision(id, Some(guard), true).ok();
++                                frame.guarded = frame.revision.is_some();
++                                if !frame.guarded {
++                                    frame.revision = state.agent_revision(id, None, false).ok();
++                                }
++                            }
++                        }
++                        Response::AgentCaptured(frame)
++                    }).map_err(|err| format!("{err:#}"));
++                    let _ = tx.try_send(answer(reply));
++                });
++            });
++            rx.recv().await.map_err(|_| String::from("internal"))??
++        }
++        Request::AgentFrame { id, owner, passive, wait_ms, if_needed } => {
++            let (tx, rx) = async_channel::bounded(1);
++            let answer = ctx.agent_answer();
++            ctx.event_loop.insert_idle(move |state| {
++                state.agent_frame(id, owner, passive, wait_ms.unwrap_or(24), if_needed, move |result| {
++                    let _ = tx.try_send(answer(result.map(|()| Response::Handled)));
++                });
++            });
++            rx.recv().await.map_err(|_| String::from("internal"))??
++        }
++        Request::AgentStatus => {
++            ctx.dispatch_agent(|state| Ok(Response::AgentStatus(state.agent_status()))).await?
++        }
+         Request::PickColor => {
+             let (tx, rx) = async_channel::bounded(1);
+             ctx.event_loop.insert_idle(move |state| {
+diff -ruN -x agent.rs a/src/layout/mod.rs b/src/layout/mod.rs
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -110,6 +110,7 @@
+ 
+ niri_render_elements! {
+     LayoutElementRenderElement<R> => {
++        Agent = crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement,
+         Wayland = WaylandSurfaceRenderElement<R>,
+         SolidColor = SolidColorRenderElement,
+     }
+@@ -138,6 +139,9 @@
+     /// Corresponds to the Wayland window geometry size.
+     fn size(&self) -> Size<i32, Logical>;
+ 
++    /// Output bounds relative to the visual window, excluding CSD shadows.
++    fn set_agent_view(&self, _view: Rectangle<f64, Logical>) {}
++
+     /// Returns the location of the element's buffer relative to the element's visual geometry.
+     ///
+     /// I.e. if the element has CSD shadows, its buffer location will have negative coordinates.
+@@ -2849,7 +2853,20 @@
+         self.interactive_move = Some(InteractiveMoveState::Moving(move_));
+     }
+ 
++    pub fn ensure_agent_workspace(&mut self, name: &str) {
++        let config = WorkspaceConfig {
++            name: niri_config::workspace::WorkspaceName(name.to_owned()),
++            open_on_output: None,
++            layout: None,
++        };
++        self.insert_named_workspace(&config, true);
++    }
++
+     pub fn ensure_named_workspace(&mut self, ws_config: &WorkspaceConfig) {
++        self.insert_named_workspace(ws_config, false);
++    }
++
++    fn insert_named_workspace(&mut self, ws_config: &WorkspaceConfig, append: bool) {
+         if self.find_workspace_by_name(&ws_config.name.0).is_some() {
+             return;
+         }
+@@ -2881,7 +2898,8 @@
+                     clock,
+                     options,
+                 );
+-                mon.insert_workspace(ws, 0, false);
++                let idx = if append { mon.workspaces.len() } else { 0 };
++                mon.insert_workspace(ws, idx, false);
+             }
+             MonitorSet::NoOutputs { workspaces } => {
+                 let ws =
+diff -ruN -x agent.rs a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -2417,14 +2417,20 @@
+     }
+ 
+     pub fn tiles_with_ipc_layouts(&self) -> impl Iterator<Item = (&Tile<W>, WindowLayout)> {
+-        self.columns
+-            .iter()
++        let offsets = self.column_xs(self.data.iter().copied());
++        let view_x = self.view_pos();
++        let scale = self.scale;
++        zip(&self.columns, offsets)
+             .enumerate()
+-            .flat_map(move |(col_idx, col)| {
+-                col.tiles().enumerate().map(move |(tile_idx, (tile, _))| {
++            .flat_map(move |(col_idx, (col, x))| {
++                let origin = Point::from((x - view_x, 0.)) + col.render_offset();
++                col.tiles().enumerate().map(move |(tile_idx, (tile, offset))| {
++                    let pos = origin + offset + tile.render_offset();
++                    let pos = pos.to_physical_precise_round(scale).to_logical(scale);
+                     let layout = WindowLayout {
+                         // Our indices are 1-based, consistent with the actions.
+                         pos_in_scrolling_layout: Some((col_idx + 1, tile_idx + 1)),
++                        tile_pos_in_workspace_view: Some(pos.into()),
+                         ..tile.ipc_layout_template()
+                     };
+                     (tile, layout)
+diff -ruN -x agent.rs a/src/layout/tile.rs b/src/layout/tile.rs
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -453,6 +453,10 @@
+     }
+ 
+     pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
++        let loc = (view_rect.loc - self.window_loc())
++            .to_physical_precise_round(self.scale)
++            .to_logical(self.scale);
++        self.window.set_agent_view(Rectangle::new(loc, view_rect.size));
+         let rules = self.window.rules();
+         let animated_tile_size = self.animated_tile_size();
+         let expanded_progress = self.expanded_progress();
+@@ -1155,6 +1159,7 @@
+ 
+             let clip_shader = ClippedSurfaceRenderElement::shader(renderer).cloned();
+             let clip = |elem| match elem {
++                LayoutElementRenderElement::Agent(elem) => LayoutElementRenderElement::Agent(elem).into(),
+                 LayoutElementRenderElement::Wayland(elem) => {
+                     // If we should clip to geometry, render a clipped window.
+                     if clip_to_geometry {
+@@ -1380,7 +1385,7 @@
+             renderer,
+             Point::from((0., 0.)),
+             false,
+-            RenderTarget::Output,
++            RenderTarget::OutputSnapshot,
+             &mut |elem| contents.push(elem),
+         );
+ 
+diff -ruN -x agent.rs a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,6 +3,8 @@
+ 
+ #[cfg(feature = "dbus")]
+ pub mod a11y;
++pub mod agent;
++pub mod overlay;
+ pub mod animation;
+ pub mod backend;
+ pub mod cli;
+diff -ruN -x agent.rs a/src/niri.rs b/src/niri.rs
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -316,6 +316,8 @@
+     pub single_pixel_buffer_state: SinglePixelBufferState,
+ 
+     pub seat: Seat<State>,
++    /// secondseat: independent seat, arbitration and capture state.
++    pub agent: crate::agent::AgentState,
+     /// Scancodes of the keys to suppress.
+     pub suppressed_keys: HashSet<Keycode>,
+     /// Button codes of the mouse buttons to suppress.
+@@ -805,6 +807,7 @@
+         self.niri.refresh_window_states();
+ 
+         // Needs to be called after updating the keyboard focus.
++        self.agent_refresh_awake();
+         self.niri.refresh_layout();
+ 
+         self.niri.cursor_manager.check_cursor_image_surface_alive();
+@@ -859,6 +862,7 @@
+         }
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.agent.before_pointer_focus(under.surface.as_ref().map(|(s, _)| s));
+ 
+         let pointer = &self.niri.seat.get_pointer().unwrap();
+         pointer.motion(
+@@ -1079,6 +1083,7 @@
+         }
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.agent.before_pointer_focus(under.surface.as_ref().map(|(s, _)| s));
+ 
+         pointer.motion(
+             self,
+@@ -1245,6 +1250,7 @@
+ 
+         let keyboard = self.niri.seat.get_keyboard().unwrap();
+         if self.niri.keyboard_focus != focus {
++            self.agent_yield_keys(focus.surface());
+             trace!(
+                 "keyboard focus changed from {:?} to {:?}",
+                 self.niri.keyboard_focus,
+@@ -1257,6 +1263,7 @@
+             } = &self.niri.keyboard_focus
+             {
+                 if let Some((mapped, _)) = self.niri.layout.find_window_and_output_mut(surface) {
++                    mapped.agent_scene.borrow_mut().cancel_consent();
+                     mapped.set_is_focused(false);
+                 }
+             }
+@@ -2339,6 +2346,11 @@
+         }
+         seat.add_pointer();
+ 
++        // secondseat: a separate wl_seat keeps agent focus and grabs away from physical input.
++        let mut agent_seat: Seat<State> = seat_state.new_wl_seat(&display_handle, "niri-agent");
++        agent_seat.add_keyboard(Default::default(), 600, 25).unwrap();
++        agent_seat.add_pointer();
++
+         let cursor_shape_manager_state = CursorShapeManagerState::new::<State>(&display_handle);
+         let cursor_manager =
+             CursorManager::new(&config_.cursor.xcursor_theme, config_.cursor.xcursor_size);
+@@ -2504,6 +2516,7 @@
+             single_pixel_buffer_state,
+ 
+             seat,
++            agent: crate::agent::AgentState::new(agent_seat),
+             keyboard_focus: KeyboardFocus::Layout { surface: None },
+             layer_shell_on_demand_focus: None,
+             idle_inhibiting_surfaces: HashSet::new(),
+@@ -2746,6 +2759,7 @@
+     }
+ 
+     pub fn add_output(&mut self, output: Output, refresh_interval: Option<Duration>, vrr: bool) {
++        self.agent.invalidate_layout();
+         let global = output.create_global::<State>(&self.display_handle);
+ 
+         let name = output.user_data().get::<OutputName>().unwrap();
+@@ -2825,6 +2839,7 @@
+     }
+ 
+     pub fn remove_output(&mut self, output: &Output) {
++        self.agent.invalidate_layout();
+         for layer in layer_map_for_output(output).layers() {
+             layer.layer_surface().send_close();
+         }
+@@ -2899,6 +2914,7 @@
+     }
+ 
+     pub fn output_resized(&mut self, output: &Output) {
++        self.agent.invalidate_layout();
+         let output_size = output_size(output);
+         let scale = output.current_scale();
+         let transform = output.current_transform();
+@@ -3947,6 +3963,7 @@
+         let mut outputs = HashSet::new();
+         self.layout.with_windows_mut(|mapped, output| {
+             if mapped.recompute_window_rules_if_needed(window_rules, self.is_at_startup) {
++                self.agent.invalidate_client(mapped.toplevel().wl_surface());
+                 windows.push(mapped.window.clone());
+ 
+                 if let Some(output) = output {
+@@ -4049,7 +4066,7 @@
+     ) {
+         let _span = tracy_client::span!("Niri::render");
+ 
+-        if target == RenderTarget::Output {
++        if matches!(target, RenderTarget::Output | RenderTarget::OutputSnapshot) {
+             if let Some(preview) = self.config.borrow().debug.preview_render {
+                 target = match preview {
+                     PreviewRender::Screencast => RenderTarget::Screencast,
+@@ -4740,6 +4757,9 @@
+         let frame_callback_time = get_monotonic_time();
+ 
+         for mapped in self.layout.windows_for_output_mut(output) {
++            if self.agent.coalescing(mapped.toplevel().wl_surface()) {
++                continue;
++            }
+             mapped.send_frame(
+                 output,
+                 frame_callback_time,
+@@ -5121,7 +5141,7 @@
+ 
+             let scale = Scale::from(output.current_scale().fractional_scale());
+             let targets = [
+-                RenderTarget::Output,
++                RenderTarget::OutputSnapshot,
+                 RenderTarget::Screencast,
+                 RenderTarget::ScreenCapture,
+             ];
+@@ -5892,7 +5912,7 @@
+ 
+                 let scale = Scale::from(output.current_scale().fractional_scale());
+                 let targets = [
+-                    RenderTarget::Output,
++                    RenderTarget::OutputSnapshot,
+                     RenderTarget::Screencast,
+                     RenderTarget::ScreenCapture,
+                 ];
+@@ -5972,6 +5992,7 @@
+             let mut windows = vec![];
+             self.layout.with_windows_mut(|mapped, _| {
+                 if mapped.recompute_window_rules(window_rules, self.is_at_startup) {
++                    self.agent.invalidate_client(mapped.toplevel().wl_surface());
+                     windows.push(mapped.window.clone());
+                 }
+             });
+diff -ruN -x agent.rs a/src/render_helpers/mod.rs b/src/render_helpers/mod.rs
+--- a/src/render_helpers/mod.rs
++++ b/src/render_helpers/mod.rs
+@@ -43,10 +43,14 @@
+ pub enum RenderTarget {
+     /// Rendering to display on screen.
+     Output,
++    /// An output image kept for later reuse, without transient agent annotations.
++    OutputSnapshot,
+     /// Rendering for a screencast.
+     Screencast,
+     /// Rendering for any other screen capture.
+     ScreenCapture,
++    /// secondseat capture with annotations, subject to normal screen capture privacy.
++    AnnotatedCapture,
+ }
+ 
+ /// Buffer with location, src and dst.
+@@ -75,7 +79,7 @@
+         match block_out_from {
+             None => false,
+             Some(BlockOutFrom::Screencast) => self == RenderTarget::Screencast,
+-            Some(BlockOutFrom::ScreenCapture) => self != RenderTarget::Output,
++            Some(BlockOutFrom::ScreenCapture) => !matches!(self, RenderTarget::Output | RenderTarget::OutputSnapshot),
+         }
+     }
+ }
+diff -ruN -x agent.rs a/src/ui/mru.rs b/src/ui/mru.rs
+--- a/src/ui/mru.rs
++++ b/src/ui/mru.rs
+@@ -382,6 +382,7 @@
+         let geo = Rectangle::from_size(self.size.to_f64());
+         // FIXME: deduplicate code with Tile::render_inner()
+         let clip = move |elem| match elem {
++            LayoutElementRenderElement::Agent(elem) => LayoutElementRenderElement::Agent(elem).into(),
+             LayoutElementRenderElement::Wayland(elem) => {
+                 if let Some(shader) = clip_shader.clone() {
+                     if ClippedSurfaceRenderElement::will_clip(&elem, s, geo, radius) {
+diff -ruN -x agent.rs a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
+--- a/src/ui/screenshot_ui.rs
++++ b/src/ui/screenshot_ui.rs
+@@ -680,9 +680,9 @@
+ 
+         // The screenshot itself goes last.
+         let index = match target {
+-            RenderTarget::Output => 0,
++            RenderTarget::Output | RenderTarget::OutputSnapshot => 0,
+             RenderTarget::Screencast => 1,
+-            RenderTarget::ScreenCapture => 2,
++            RenderTarget::ScreenCapture | RenderTarget::AnnotatedCapture => 2,
+         };
+         let screenshot = &output_data.screenshot[index];
+ 
+diff -ruN -x agent.rs a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
+--- a/src/ui/screen_transition.rs
++++ b/src/ui/screen_transition.rs
+@@ -60,9 +60,9 @@
+         };
+ 
+         let idx = match target {
+-            RenderTarget::Output => 0,
++            RenderTarget::Output | RenderTarget::OutputSnapshot => 0,
+             RenderTarget::Screencast => 1,
+-            RenderTarget::ScreenCapture => 2,
++            RenderTarget::ScreenCapture | RenderTarget::AnnotatedCapture => 2,
+         };
+ 
+         PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
+diff -ruN -x agent.rs a/src/window/mapped.rs b/src/window/mapped.rs
+--- a/src/window/mapped.rs
++++ b/src/window/mapped.rs
+@@ -48,6 +48,7 @@
+ #[derive(Debug)]
+ pub struct Mapped {
+     pub window: Window,
++    pub agent_scene: RefCell<crate::overlay::Scene>,
+ 
+     /// Unique ID of this `Mapped`.
+     id: MappedId,
+@@ -269,6 +270,7 @@
+             is_floating: false,
+             is_window_cast_target: false,
+             ignore_opacity_window_rule: false,
++            agent_scene: RefCell::default(),
+             block_out_buffer: RefCell::new(SolidColorBuffer::new((0., 0.), [0., 0., 0., 1.])),
+             animate_next_configure: false,
+             animate_serials: Vec::new(),
+@@ -602,6 +604,10 @@
+         self.window.geometry().size
+     }
+ 
++    fn set_agent_view(&self, view: Rectangle<f64, Logical>) {
++        self.agent_scene.borrow_mut().set_view(view, self.size());
++    }
++
+     fn buf_loc(&self) -> Point<i32, Logical> {
+         Point::from((0, 0)) - self.window.geometry().loc
+     }
+@@ -655,6 +661,11 @@
+             return;
+         }
+ 
++        // The real tile supplies positioning, occlusion, output scaling and workspace isolation.
++        if matches!(target, RenderTarget::Output | RenderTarget::AnnotatedCapture) {
++            self.agent_scene.borrow_mut().render(renderer, location, self.size(), scale, alpha, push);
++        }
++
+         let buf_pos = location - self.window.geometry().loc.to_f64();
+         let surface = self.toplevel().wl_surface();
+         let mut push = |elem: WaylandSurfaceRenderElement<R>| push(elem.into());

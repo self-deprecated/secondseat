@@ -1,0 +1,21 @@
+<!doctype html><html lang=en><meta charset=utf-8><title>Inbox - Post</title>
+<style>
+:root{--ink:#23212e;--soft:#7a768c;--line:#ece9f4;--tint:#6d5bd0}*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 Inter,sans-serif;color:var(--ink);display:grid;grid-template-columns:148px 1fr;height:100vh;background:#fff}
+nav{background:#f6f4fc;padding:22px 14px}nav b{font-size:20px;color:var(--tint);display:block;margin:0 8px 18px}nav button{display:block;width:100%;text-align:left;border:0;background:none;font:inherit;padding:8px 10px;border-radius:9px;color:var(--soft);cursor:pointer}nav button.on{background:#e6e0fb;color:var(--ink);font-weight:600}
+main{padding:20px 24px;overflow:auto}h1{font-size:22px;margin:0 0 12px}ul{list-style:none;margin:0;padding:0}li button.m{display:grid;grid-template-columns:38px 1fr auto;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;font:inherit;color:inherit;padding:12px 4px;cursor:pointer}li button.m:hover{background:#faf9fe}
+i.a{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:#fff;font-style:normal;font-weight:600}.f{font-weight:600}.s{color:var(--soft)}.d{color:var(--soft);font-size:13px}
+.act{border:1px solid #d9d3ef;background:#fff;border-radius:9px;padding:8px 16px;font:inherit;cursor:pointer;margin-right:8px}.act.go{background:var(--tint);color:#fff;border-color:var(--tint)}textarea{width:100%;height:120px;border:1px solid #d9d3ef;border-radius:10px;padding:12px;font:inherit;margin:14px 0}.toast{position:fixed;bottom:18px;right:22px;background:#23212e;color:#fff;border-radius:10px;padding:10px 16px}
+</style>
+<nav><b>Post</b><button id=nInbox>Inbox</button><button id=nArchive>Archive</button><button id=nSent>Sent</button></nav><main></main>
+<script>
+const M={Inbox:[['Anna Holm','Dinner on Friday?','Hi! Are you free for dinner on Friday at seven? We could try the new place by the harbour. Best, Anna','09:12','#e0719c'],['Weekly Digest','Newsletter: ten tips for better sleep','Tip one: put this newsletter down.','08:30','#8aa0b8'],['Jonas Berg','Your bike is ready','The bike is ready. Pick it up before five. It came to 86 euros.','Yesterday','#4f9d86'],['Garden Club','Newsletter: winter sale','Everything must go, also the gnomes.','Yesterday','#8aa0b8'],['Rail Desk','Your tickets to Copenhagen','08:12 from Aarhus, coach 21, seat 64.','Monday','#c98a3d']],Archive:[],Sent:[]};
+let box='Inbox',open=null,told='';const main=document.querySelector('main'),e=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+function draw(){for(const b in M)window['n'+b].className=b===box?'on':'';document.title=`${box} (${M[box].length}) - Post`;
+ const m=open===null?null:M[box][open];
+ main.innerHTML=(m?`<h1>${e(m[1])}</h1><p><span class=f>${e(m[0])}</span> <span class=d>${m[3]}</span></p><p>${e(m[2])}</p>`+(box==='Inbox'?`<button class=act id=arch>Archive</button><button class=act id=rep>Reply</button><div id=w></div>`:'')
+ :`<h1>${box}</h1><ul>${M[box].map((m,i)=>`<li><button class=m data-i=${i} aria-label="${e(m[0]+': '+m[1])}"><i class=a style="background:${m[4]}">${m[0][0]}</i><span><span class=f>${e(m[0])}</span><br><span class=s>${e(m[1])}</span></span><span class=d>${m[3]}</span></button>`).join('')||'<p class=s>Nothing here.'}</ul>`)+(told?`<div class=toast role=status>${told}</div>`:'');
+ told='';document.querySelectorAll('.m').forEach(b=>b.onclick=()=>{open=+b.dataset.i;draw()});
+ if(window.arch)arch.onclick=()=>{M.Archive.push(M[box].splice(open,1)[0]);open=null;told='Archived';draw()};
+ if(window.rep)rep.onclick=()=>{w.innerHTML=`<textarea aria-label="Reply to ${e(m[0])}"></textarea><button class="act go" id=send>Send</button>`;w.firstChild.focus();send.onclick=()=>{M.Sent.push(['To '+m[0],'Re: '+m[1],w.firstChild.value,'Now','#6d5bd0']);open=null;told='Message sent';draw()}}}
+for(const b in M)window['n'+b].onclick=()=>{box=b;open=null;draw()};draw()</script>

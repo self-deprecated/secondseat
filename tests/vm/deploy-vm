@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Deploy secondseat into the live VM: patched niri, broker daemon, and /opt/secondseat/bin/secondseat.
+# niri itself is only rebuilt (and the session restarted) when its patch or pinned source changes.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+VM_DIR=${NIRI_VM_DIR:?see tests/vm/README.md}
+GSSH="$VM_DIR/gssh"
+NIRI_SOURCE=$(nix eval --raw "path:$ROOT#niri-with-agent-seat.src")
+
+"$GSSH" ops 'sudo mkdir -p /opt/secondseat && sudo chown ops:ops /opt/secondseat && cd /opt/secondseat && mkdir -p bin && rm -rf lib/*.py lib/*.c lib/*.h lib/browser-config niri-patch deploy'
+tar -C "$ROOT" --transform 's,^src,lib,;s,^tests/vm,deploy,' -cz src niri-patch tests/vm | "$GSSH" ops 'tar -xz -C /opt/secondseat --no-same-owner'
+
+stamp=$(cat <(echo "$NIRI_SOURCE") "$ROOT"/niri-patch/* "$ROOT/tests/vm/build-niri.sh" | sha256sum | cut -d' ' -f1)
+if [ "$("$GSSH" ops 'cat /opt/secondseat/bin/niri.stamp 2>/dev/null || true')" != "$stamp" ]; then
+    echo "Building patched niri..."
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    cp -r --no-preserve=mode "$NIRI_SOURCE/." "$work"
+    patch -s -d "$work" -p1 < "$ROOT/niri-patch/secondseat.patch"
+    cp "$ROOT"/niri-patch/{agent,overlay}.rs "$work/src/"
+    tar -C "$work" -cz . |
+        "$GSSH" ops 'sudo rm -rf /opt/niri-build.new && sudo install -d -o ops -g ops /opt/niri-build.new && tar -xz -C /opt/niri-build.new'
+    "$GSSH" ops "bash /opt/secondseat/deploy/build-niri.sh && echo $stamp > /opt/secondseat/bin/niri.stamp"
+fi
+"$GSSH" ops 'bash /opt/secondseat/deploy/install.sh'
+"$GSSH" ops '/opt/secondseat/bin/secondseat health'
+
+# Keep the VM's primary desktop addressable even when its last window closes.
+# Otherwise Niri compacts empty workspaces and a background launch on workspace 2
+# can land on the user's desktop. Use the stock session-local naming action only
+# on an empty, unconfigured desktop. Never rename an existing workspace.
+"$GSSH" desk 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock | head -1); python3 -' <<'PY'
+import json
+import subprocess
+spaces = json.loads(subprocess.check_output(["niri", "msg", "--json", "workspaces"]))
+if (not any(s["name"] for s in spaces)
+        and any(s["idx"] == 1 and s["is_focused"] and s["active_window_id"] is None for s in spaces)):
+    subprocess.run(["niri", "msg", "action", "set-workspace-name", "--workspace", "1", "Desktop"], check=True)
+PY

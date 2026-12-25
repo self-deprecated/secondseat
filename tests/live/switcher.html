@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>Switcher</title><style>body{font:17px sans-serif;margin:24px}#q{position:fixed;top:60px;left:120px;width:400px;font-size:20px;padding:10px}</style>
+<h1>Team chat</h1><p>Ctrl+K goes to a person or a channel. It closes when the window loses the focus, as in Slack or VS Code.</p>
+<textarea id=m aria-label="Message" rows=4 cols=50 autofocus></textarea><p id=out>Nobody yet.</p><input id=q aria-label="Go to" hidden>
+<script>const shut=()=>{q.hidden=true;m.focus()};onkeydown=e=>{if(e.ctrlKey&&e.key==='k'){e.preventDefault();q.hidden=false;q.value='';q.focus()}else if(!q.hidden&&e.key==='Escape')shut();else if(!q.hidden&&e.key==='Enter'){out.textContent='Went to '+q.value;shut()}};
+onblur=()=>{if(!q.hidden){out.textContent='Closed by itself';shut()}}</script>

@@ -1,0 +1,7 @@
+[org/gnome/epiphany]
+restore-session-policy='never'
+ask-for-default=false
+use-search-suggestions=false
+
+[org/gnome/epiphany/web]
+enable-adblock=false

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Run only on a dedicated, idle 1280x800 test VM at scale 1.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+vm=${NIRI_VM_DIR:?see tests/vm/README.md}
+exec 9>"$vm/vm.lock"
+flock 9
+args=
+if [[ ${1:-} == --record ]]; then
+    args=--record
+    if [[ -e frames ]]; then echo "frames already exists" >&2; exit 1; fi
+fi
+# Only fixture setup/cleanup uses Niri directly. During the workflow the
+# MCP client explicitly focuses the browser after the silent launch check.
+session='export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock | head -1)'
+"$vm/gssh" desk "$session; python3 -" <<'PY'
+import json, subprocess
+spaces = json.loads(subprocess.check_output(["niri", "msg", "-j", "workspaces"]))
+assert any(s["name"] == "Desktop" and s["is_focused"] for s in spaces), spaces
+assert all(s["name"] != "agent" for s in spaces), spaces
+PY
+dir=$("$vm/gssh" desk 'mktemp -d /tmp/niri-mcp.XXXXXXXX')
+cleanup() {
+    "$vm/gssh" desk "$session; niri msg action focus-workspace Desktop; niri msg action unset-workspace-name agent; rm -rf -- $dir"
+}
+trap cleanup EXIT
+tar -C "$here" -cf - workflow.html test_mcp_workflow.py | "$vm/gssh" desk "tar xf - -C $dir"
+python3 "$vm/qmp.py" move 14 788
+sleep 1.5  # until niri hides the idle pointer, which would count as a changed desktop
+"$vm/gssh" desk "cd $dir && python3 -u test_mcp_workflow.py $args" |
+while IFS= read -r line; do
+    if [[ $line =~ ^operator\ ([0-9]+)\ ([0-9]+)$ ]]; then
+        python3 "$vm/qmp.py" move "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+        sleep .15
+        python3 "$vm/qmp.py" click
+    else
+        printf '%s\n' "$line"
+    fi
+done
+if [[ $args == --record ]]; then
+    "$vm/gssh" desk "tar cf - -C $dir frames" | tar xf -
+fi

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Stand-in microphone. Room noise, and the words of say.raw (16 kHz s16) as soon as that file appears."""
+import array, os, random, sys, time
+gain = float(open("/tmp/lab/gain").read()) if os.path.exists("/tmp/lab/gain") else 1.
+muted = os.path.exists("/tmp/lab/muted")
+queue, t = [], time.monotonic()
+open("/tmp/lab/recorders", "a").write("x")
+while True:
+    if os.path.exists("/tmp/lab/say.raw"):
+        words = array.array("h", open("/tmp/lab/say.raw", "rb").read())
+        os.unlink("/tmp/lab/say.raw")
+        queue += words
+    n = 640
+    words, queue = queue[:n], queue[n:]
+    words = list(words) + [0] * (n - len(words))
+    frame = array.array("f", [0. if muted else gain * (w / 32768 + random.gauss(0, .0008)) for w in words])
+    sys.stdout.buffer.write(frame.tobytes()); sys.stdout.buffer.flush()
+    t += .04
+    time.sleep(max(0, t - time.monotonic()))

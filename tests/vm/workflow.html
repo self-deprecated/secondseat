@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aurora • Release review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5fa;color:#192441;font:15px 'DejaVu Sans',sans-serif}
+header,.brand,section,.row,.actions{display:flex;align-items:center}
+header{height:64px;background:#151e37;color:white;padding:0 6%;gap:16px}
+.brand{font-size:21px;font-weight:bold;letter-spacing:-.7px;gap:12px}
+header span{color:#adbbd9;font-size:14px;border-left:1px solid #53627d;padding-left:16px}
+main{width:88%;margin:32px auto}
+section,.row,.actions{justify-content:space-between}
+.small{font-weight:bold;font-size:11px;letter-spacing:1.75px;color:#6852c9;margin-bottom:8px}
+h1{font-size:31px;letter-spacing:-1.3px;margin:0 0 6px}
+p{margin:0;color:#606b88;font-size:14px}
+.badge{font-size:13px;font-weight:bold;color:#8c5608;background:#ffedc8;border:1px solid #f1d392;border-radius:20px;padding:8px 14px}
+article{background:white;border-radius:15px;border:1px solid #dfe4f0;margin:25px 0;padding:24px}
+h2{font-size:18px;letter-spacing:-.5px;margin:0}
+.count,code{font:14px 'DejaVu Sans Mono',monospace;color:#61708c}
+.count{color:#107859;font-weight:bold}
+.track{display:flex;gap:4px;margin:18px 0 16px}
+.track i{height:6px;flex:auto;background:#32bb90;border-radius:2px}
+label{font-weight:bold;font-size:14px;display:block;margin:20px 0 10px}
+input{display:block;color:#182340;font:16px 'DejaVu Sans',sans-serif;border:1px solid #ced5e4;border-radius:8px;padding:13px;background:#fcfdff;width:100%}
+input::placeholder{color:#68758e}
+input:focus{outline:2px solid #8e73f6}
+button{color:white;background:#6645da;border-radius:10px;border:1px solid #5a3acc;padding:0 23px;font:bold 16px 'DejaVu Sans',sans-serif;height:48px}
+button:hover{background:#5535c1}
+#token{font-family:monospace;color:#117351;background:#e6fcf5}
+</style>
+<header><div class="brand"><svg width="35" height="35" viewBox="0 0 36 36"><path fill="#a892ff" d="M1 31L16 4Q18 0 20 4L24 12L14 31Z"/><path fill="#65e8c1" d="M18 31L26 16L35 31Z"/></svg>Aurora</div><span>Release center</span></header>
+<main>
+<section><div><div class="small">BUILD 1842</div><h1>Northstar 2.8.0</h1><p>Release candidate 3 &nbsp; · &nbsp; Staging</p></div><div id="state" class="badge">In review</div></section>
+<article>
+<div class="row"><h2>Pipeline checks</h2><span class="count">4 / 4 passed</span></div>
+<div class="track"><i></i><i></i><i></i><i></i></div>
+<div class="row"><p>Source branch</p><code>release/2.8</code></div>
+<label for="note">Release note</label><input id="note" placeholder="Type note here" autocomplete="off">
+<label for="token">Build token</label><input id="token" readonly placeholder="Generated on approval">
+</article>
+<div class="actions"><p id="message">Ready for review</p><button id="approve">Approve Build</button></div>
+</main>
+<script>
+approve.onclick = () => {
+    if (!note.value) return;
+    token.value = "NS-1842-" + note.value;
+    token.select();
+    state.textContent = "Approved";
+    message.textContent = "Token ready to copy";
+    document.title = token.value;
+};
+</script>

@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8><title>Museum visits</title><style>body{font:16px sans-serif;margin:24px;max-width:640px}label{display:block;margin:12px 0}#over{position:fixed;inset:0;background:#0008}#box{position:absolute;inset:auto 0 0 0;background:#fff;padding:24px}</style>
+<h1>Museum visits</h1><p>Guided visits for groups. Every booking needs a letter from your school.</p>
+<label>Country of the school <select id=c><option value="">Please choose</select></label>
+<label>Day of the visit <input type=date id=d></label>
+<label>Time <select id=t><option>09:00<option>11:30<option>14:00</select></label>
+<label>Letter from the school <input type=file id=f></label>
+<label>Remarks <textarea id=r rows=3 cols=40></textarea></label>
+<button id=clear>Start again</button> <button id=go>Book the visit</button><p id=out></p>
+<div id=over><div id=box role=dialog aria-label="Your privacy"><h2>Your privacy</h2><p>We would like to measure how you use this site.</p><button id=no>Only what is necessary</button> <button id=yes>Accept all</button></div></div>
+<script>for(const n of 'Albania Austria Belgium Bulgaria Croatia Cyprus Czechia Denmark Estonia Finland France Germany Greece Hungary Iceland Ireland Italy Latvia Lithuania Luxembourg Malta Netherlands Norway Poland Portugal Romania Slovakia Slovenia Spain Sweden Switzerland'.split(' '))c.add(new Option(n));
+let cookies='';const show=()=>document.title='Museum visits | '+[c.value,d.value,t.value,f.files[0]?.name??'',r.value,cookies].join(' | ');
+for(const e of [c,d,t,f,r])e.addEventListener('change',show);
+no.onclick=()=>{cookies='necessary';over.remove();show()};yes.onclick=()=>{cookies='all';over.remove();show()};
+clear.onclick=()=>{if(confirm('Clear everything you have filled in?')){c.value=d.value=r.value='';t.value='09:00';f.value='';show();out.textContent='Cleared.'}};
+go.onclick=()=>{alert('Bookings open on 2 January. Your reference will be MV-7731.');out.textContent='Not booked yet.'}</script>

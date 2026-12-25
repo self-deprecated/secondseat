@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# rig <script.py> [arg...]: runs a test in a private desktop. No network, no host session, nothing kept but $OUT.
+# Needs SECONDSEAT (package), NIRI (from test-niri.nix), LAB (from env.nix) and OUT (a directory).
+set -euo pipefail
+dir=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" != inside ]; then
+  mkdir -p "$OUT"
+  exec timeout -k 5 "${LIMIT:-75}" "$LAB/bin/bwrap" --die-with-parent --unshare-all ${NET:+--share-net} --new-session --cap-drop ALL \
+    --ro-bind /nix/store /nix/store --ro-bind /etc /etc --ro-bind-try /bin /bin --ro-bind-try /usr /usr \
+    --ro-bind-try /run/opengl-driver /run/opengl-driver --ro-bind /sys /sys --dev /dev \
+    --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128 --proc /proc --tmpfs /tmp --tmpfs /dev/shm \
+    --perms 0700 --dir /run/user/1000 --dir /tmp/lab --ro-bind "$dir" /tmp/tests --bind "$OUT" /tmp/out --chdir /tmp/lab \
+    --clearenv --setenv PATH "${FAKES-/tmp/tests/bin:}$SECONDSEAT/bin:$NIRI/bin:$LAB/bin" --setenv LAB "$LAB" --setenv HOME /tmp/lab \
+    --setenv USER lab --setenv LANG C.UTF-8 --setenv XDG_RUNTIME_DIR /run/user/1000 --setenv BROKER_LINES "${BROKER_LINES:-25}" --setenv NIRI_LIB "$SECONDSEAT/lib" --setenv NIRI_PY "${NIRI_PY:-}" --setenv CLICK "${CLICK:-}" --setenv TASK_S "${TASK_S:-}" --setenv VERBOSE "${VERBOSE:-}" --setenv MODE "${MODE:-1920x1080}" --setenv KDL "${KDL:-niri}" --setenv CHAOS_S "${CHAOS_S:-}" --setenv MODEL "${MODEL:-}" \
+    --setenv FONTCONFIG_FILE "${FONTS:-$LAB/fonts.conf}" --setenv DEMO "${DEMO:-}" -- "$LAB/bin/bash" /tmp/tests/rig inside "$@"
+fi
+shift
+cd /tmp/lab
+mkdir -m700 -p "$XDG_RUNTIME_DIR/secondseat" ~/.config ~/.local/share/applications
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus XDG_DATA_DIRS=$LAB/share:$HOME/share
+export ACCESSIBILITY_ENABLED=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 GTK_A11Y=atspi MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland \
+  NIXOS_OZONE_WL=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=niri TERMINAL=foot BROWSER=firefox SHELL=$LAB/bin/bash \
+  PS1='\W \$ ' GTK_USE_PORTAL=0 GSETTINGS_BACKEND=memory
+app() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nStartupWMClass=%s\nCategories=%s;\n' "$2" "$3" "$4" "$5" >~/.local/share/applications/"$1".desktop; }
+app foot Foot foot foot "System;TerminalEmulator"
+app kitty kitty "kitty -o confirm_os_window_close=0 -o shell=$LAB/bin/kbash" kitty "System;TerminalEmulator"
+app firefox Firefox "firefox --profile $HOME/ff %U" firefox "Network;WebBrowser"
+app chromium Chromium "chromium --no-sandbox --user-data-dir=$HOME/cr --no-first-run --ozone-platform=wayland %U" chromium-browser "Network;WebBrowser"
+app teamchat "Team Chat" "electron --no-sandbox --ozone-platform=wayland --user-data-dir=$HOME/el /tmp/tests/electron" team-chat "Network;InstantMessaging"
+app sample "Sample App" "python3-gi /tmp/tests/sample.py" org.example.Sample "Utility"
+sed -i "s,$LAB/bin/kbash,$HOME/kbash," ~/.local/share/applications/kitty.desktop; printf "#!%s/bin/bash\nexec %s/bin/bash --norc\n" "$LAB" "$LAB" >~/kbash; chmod +x ~/kbash
+mkdir -p ~/ff ~/.config/foot; cp /tmp/tests/user.js ~/ff/
+printf '[main]\nshell=%s/bin/bash --norc\nfont=DejaVu Sans Mono:size=12\n[cursor]\nblink=no\n' "$LAB" >~/.config/foot/foot.ini
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork
+at-spi-bus-launcher --launch-immediately >a11y.log 2>&1 &
+printf "output HEADLESS-1 mode ${MODE:-1920x1080}@60Hz\ndefault_border none\nseat * hide_cursor 0\n" >sway.conf
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 sway -c sway.conf >sway.log 2>&1 &
+for i in {1..500}; do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep .05; done
+export HOST_DISPLAY=wayland-1 WAYLAND_DISPLAY=wayland-1
+# A keyboard that stays plugged in. Without one, the first key of the next can come before Niri listens again.
+wtype -p a -s 1000000 &
+sleep .3
+sed "s|@CLI@|$(command -v secondseat)|" "/tmp/tests/${KDL:-niri}.kdl" >niri.kdl
+niri -c niri.kdl >niri.log 2>&1 &
+for i in {1..500}; do NIRI_SOCKET=$(compgen -G "$XDG_RUNTIME_DIR/niri.*.sock") && break; sleep .05; done
+export NIRI_SOCKET WAYLAND_DISPLAY=$(basename "$NIRI_SOCKET" | cut -d. -f2)
+busctl --address="$DBUS_SESSION_BUS_ADDRESS" set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+secondseat-daemon >>broker.log 2>&1 &
+for i in {1..500}; do secondseat health >/dev/null 2>&1 && break; sleep .05; done
+code=0; python3 -u "/tmp/tests/$1" "${@:2}" || code=$?
+if [ $code != 0 ] || [ -s broker.log ]; then echo "--- broker"; tail -${BROKER_LINES:-25} broker.log; fi
+exit $code

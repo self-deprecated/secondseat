@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>Upload form</title><style>body{font:17px sans-serif;margin:20px}</style>
+<h1>Send us a document</h1><p><label>Document <input type=file id=f></label></p><p id=out>Nothing chosen yet.</p>
+<p><a id=d download="report.txt">Download the report</a></p>
+<script>f.onchange=async()=>{const x=f.files[0];out.textContent='Got '+x.name+' with '+(await x.text()).trim();document.title='Got '+x.name};
+d.href=URL.createObjectURL(new Blob(['quarterly numbers\n']))</script>
